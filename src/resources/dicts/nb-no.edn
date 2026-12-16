@@ -26,7 +26,7 @@
  :account/refresh-token-warning "Token-oppdatering: uvanlig status"
  :account/reset-password "Tilbakestill passord"
  :account/sign-up "Registrer deg"
- :account/sync-assets-limit "Synkroniser vedlegg opptil 100 MB per fil"
+ :account/sync-assets-limit "Synkroniser vedlegg opptil 200 MB per fil"
  :account/synced-status "Synkronisert"
  :account/unlimited-unsynced-graphs "Ubegrenset antall usynkroniserte grafer"
  :account/upcoming-cloud-features "Kommende skybaserte funksjoner, inkludert Logseq Publish"
@@ -312,8 +312,8 @@
  :command.editor/toggle-open-blocks "Veksle åpne blokker (slå sammen eller utvid alle blokker)"
  :command.editor/undo "Angre"
  :command.editor/up "Flytt markøren opp / Velg opp"
- :command.editor/zoom-in "Zoom inn / Fremover"
- :command.editor/zoom-out "Zoom ut / Tilbake"
+ :command.editor/zoom-in "Zoom inn på blokken som redigeres"
+ :command.editor/zoom-out "Zoom ut fra blokken som redigeres"
 
  :command.go/all-graphs "Alle grafer"
  :command.go/all-pages "Gå til alle sider"
@@ -813,7 +813,7 @@
  :icon/tab-icons "Ikoner"
 
  :import/all-tags "Importer alle tagger"
- :import/asset-too-large-warning "Kopiering av ressursen {1} ble hoppet over fordi den overstiger grensen på 100 MB."
+ :import/asset-too-large-warning "Kopiering av ressursen {1} ble hoppet over fordi den overstiger grensen på 200 MB."
  :import/assets-import-partial "{1}/{2} filer importert. Detaljer i konsollen."
  :import/assets-imported "{1} filer importert."
  :import/assets-skipped "{1} filer hoppet over. Detaljer i konsollen."
@@ -1814,7 +1814,6 @@
  :window/minimize "Minimer"
  :window/restore "Gjenopprett"
 
- :youtube/embed-first-reminder-mobile "Bygg inn en YouTube-video først, og bruk deretter dette ikonet.\nHusk: Du kan lime inn en vanlig YouTube-URL som innebygd video på mobil."
  :youtube/player-not-ready "YouTube-avspilleren er ikke klar ennå."
  :youtube/timestamps-not-available-mobile "YouTube-tidsstempel er ennå ikke tilgjengelige på mobil."
 

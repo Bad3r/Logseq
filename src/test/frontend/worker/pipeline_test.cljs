@@ -7,6 +7,7 @@
             [frontend.worker.db.validate :as worker-db-validate]
             [frontend.worker.handler.block :as block-handler]
             [frontend.worker.pipeline :as worker-pipeline]
+            [frontend.worker.state :as worker-state]
             [frontend.worker.input-test-helper :as input-helper]
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
@@ -20,6 +21,7 @@
             [logseq.db.sqlite.export :as sqlite-export]
             [logseq.db.test.helper :as db-test]
             [logseq.graph-parser.block :as gp-block]
+            [logseq.cli.common.db-worker :as cli-db-worker]
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.op :as outliner-op]
             [logseq.outliner.page :as outliner-page]
@@ -110,6 +112,11 @@
   (when block
     (:v (first (d/datoms db :eavt (:db/id block) :block/title)))))
 
+(defn- default-journal-name
+  [journal-day]
+  (common-util/page-name-sanity-lc
+   (date-time-util/int->journal-title journal-day date-time-util/default-journal-title-formatter)))
+
 (defn- silence-stderr
   [f]
   (let [orig-write (.-write js/process.stderr)]
@@ -130,6 +137,21 @@
 (defn- revision
   [db entity]
   (:block/tx-id (d/entity db (:db/id entity))))
+
+(deftest insert-remaps-entity-refs-within-copied-blocks-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Source"}
+                :blocks [{:block/title "target"} {:block/title "owner"}]}])
+        target-id (:db/id (db-test/find-block-by-content @conn "target"))
+        owner-id (:db/id (db-test/find-block-by-content @conn "owner"))
+        db (d/db-with @conn [[:db/add owner-id :block/refs target-id]])
+        target (d/entity db target-id)
+        owner (d/entity db owner-id)
+        {:keys [blocks tx-data]} (outliner-core/insert-blocks db [target owner] owner {:sibling? true})
+        after (d/db-with db tx-data)
+        [target-copy owner-copy] (map #(d/entity after [:block/uuid (:block/uuid %)]) blocks)]
+    (is (not= target-id (:db/id target-copy)))
+    (is (= [(:db/id target-copy)] (map :db/id (:block/refs owner-copy))))))
 
 (deftest nested-insert-keeps-parent-revision-test
   (let [conn (db-test/create-conn-with-blocks
@@ -577,9 +599,10 @@
         (is (= "2024/01/02" (:block/title journal)))
         (is (= "2024/01/02" (:block/name journal)))
         (is (= #uuid "00000001-2024-0102-0000-000000000000" (:block/uuid journal)))
-        (is (= "Jan 3rd, 2024" (:block/title collision)))
-        (is (= "jan 3rd, 2024" (:block/name collision)))
-        (is (= "Jan 4th, 2024" (:block/title (ldb/get-journal-page-by-day @conn 20240104))))
+        (is (= "2024/01/03" (:block/title collision))
+            "import still formats journal titles even when the formatted name is occupied")
+        (is (= "2024/01/03" (:block/name collision)))
+        (is (= "2024/01/04" (:block/title (ldb/get-journal-page-by-day @conn 20240104))))
         (is (= "2024/01/04" (:block/name (ldb/get-journal-page-by-day @conn 20240201))))
         (is (not= (:db/id collision) (:db/id (ldb/get-page @conn "2024/01/03")))))
       (finally
@@ -1020,20 +1043,19 @@
         collision (ldb/get-journal-page-by-day @conn 20241218)
         owner (ldb/get-page @conn "2024-12-18 Wednesday")
         format-tx [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]]
-        stored-title #(raw-block-title @conn %)]
+        stored-title #(raw-block-title @conn %)
+        stored-name #(:block/name (d/entity @conn (:db/id %)))]
     (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
     (try
       (let [before @conn
             report (ldb/transact! conn format-tx)]
-        (is (= ["2024-12-16 Monday" "2024-12-17 Tuesday"] (mapv stored-title [journal other])))
-        (is (= ["2024-12-16 monday" "2024-12-17 tuesday"]
-               (mapv #(:block/name (d/entity @conn (:db/id %))) [journal other])))
-        (is (= "Dec 18th, 2024" (stored-title collision)))
-        (is (= "Dec 18th, 2024" (:block/title (d/entity @conn (:db/id collision)))))
-        (is (= "Dec 18th, 2024" (:block/raw-title (d/entity @conn (:db/id collision)))))
+        (is (= ["2024-12-16 Monday" "2024-12-17 Tuesday" "2024-12-18 Wednesday"]
+               (mapv stored-title [journal other collision])))
+        (is (= ["2024-12-16 monday" "2024-12-17 tuesday" "2024-12-18 wednesday"]
+               (mapv stored-name [journal other collision])))
         (is (= "2024-12-16 Monday" (:block/title (d/entity @conn (:db/id journal)))))
         (is (= "2024-12-16 Monday" (:block/raw-title (d/entity @conn (:db/id journal)))))
-        (is (= "dec 18th, 2024" (:block/name (d/entity @conn (:db/id collision)))))
+        (is (= "2024-12-18 Wednesday" (:block/title (d/entity @conn (:db/id collision)))))
         (is (= (:db/id owner) (:db/id (ldb/get-page @conn "2024-12-18 Wednesday"))))
         (is (= (:db/id journal) (:db/id (ldb/get-page @conn "Dec 16th, 2024"))))
         (doseq [tx [[[:db/add (:db/id journal) :block/title "wrong"]]
@@ -1046,22 +1068,22 @@
         (let [remote (d/conn-from-db before)]
           (ldb/transact! remote (:tx-data report) {:rtc-tx? true :transact-remote? true})
           (is (= (raw-block-title @conn journal) (raw-block-title @remote journal)))
-          (is (= (:block/name (d/entity @conn (:db/id journal)))
+          (is (= (stored-name journal)
                  (:block/name (d/entity @remote (:db/id journal))))))
         (ldb/transact! conn (map (fn [datom]
                                  [(if (:added datom) :db/retract :db/add) (:e datom) (:a datom) (:v datom)])
                                (reverse (:tx-data report))) {:reverse? true})
         (is (= "Dec 16th, 2024" (stored-title journal)))
-        (is (= "dec 16th, 2024" (:block/name (d/entity @conn (:db/id journal)))))
+        (is (= (default-journal-name 20241216) (stored-name journal)))
         (ldb/transact! conn (:tx-data report) {:reverse? true})
         (is (= "2024-12-16 Monday" (stored-title journal)))
         (outliner-op/apply-ops! conn
                                 [[:set-block-property [(:block/uuid (d/entity @conn :logseq.class/Journal))
                                                        :logseq.property.journal/title-format "yyyy/MM/dd"]]]
                                 {})
-        (is (= ["2024/12/16" "2024/12/17"] (mapv stored-title [journal other])))
-        (is (= ["2024/12/16" "2024/12/17"]
-               (mapv #(:block/name (d/entity @conn (:db/id %))) [journal other]))))
+        (is (= ["2024/12/16" "2024/12/17" "2024/12/18"] (mapv stored-title [journal other collision])))
+        (is (= ["2024/12/16" "2024/12/17" "2024/12/18"]
+               (mapv stored-name [journal other collision]))))
       (finally (ldb/register-transact-pipeline-fn! identity)))))
 
 (deftest journal-title-format-name-swap-test
@@ -1073,15 +1095,68 @@
     (try
       (ldb/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy/MM/dd"]])
       (is (= ["2024/01/02" "2024/02/01"] (names)))
+      (is (= ["2024/01/02" "2024/02/01"] (mapv #(raw-block-title @conn %) journals)))
       (ldb/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy/dd/MM"]])
       (is (= ["2024/02/01" "2024/01/02"] (names)))
       (is (= ["2024/02/01" "2024/01/02"] (mapv #(raw-block-title @conn %) journals)))
+      (is (= 20240102 (:block/journal-day (ldb/get-page @conn "Jan 2nd, 2024"))))
+      (is (= 20240201 (:block/journal-day (ldb/get-page @conn "Feb 1st, 2024"))))
       (is (= 20240102 (:block/journal-day (ldb/get-page @conn "2024/02/01"))))
       (is (= 20240201 (:block/journal-day (ldb/get-page @conn "2024/01/02"))))
-      (d/transact! conn [[:db/add (:db/id (first journals)) :block/name "2024/01/02"]
-                         [:db/add (:db/id (second journals)) :block/name "2024/02/01"]])
-      (is (= 20240102 (:block/journal-day (ldb/get-page @conn "2024/02/01"))))
       (finally (ldb/register-transact-pipeline-fn! identity)))))
+
+(deftest preferred-date-format-updates-all-journal-headings-test
+  (testing "existing and new journals use the new format in headings and stored names"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:build/journal 20261129}}
+                 {:page {:build/journal 20261128}}
+                 {:page {:build/journal 20261101}}
+                 {:page {:build/journal 20261015}}])
+          days [20261129 20261128 20261101 20261015]
+          journals (mapv #(ldb/get-journal-page-by-day @conn %) days)
+          formatter "yyyy-MM-dd"
+          expected-titles (mapv #(date-time-util/int->journal-title % formatter) days)
+          heading (fn [journal]
+                    (block-handler/renderer-display-title @conn (:db/id journal)))]
+      (is (= ["Nov 29th, 2026" "Nov 28th, 2026" "Nov 1st, 2026" "Oct 15th, 2026"]
+             (mapv #(raw-block-title @conn %) journals))
+          "pre-change stored titles use the default formatter")
+      (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
+      (try
+        (outliner-op/apply-ops!
+         conn
+         [[:set-block-property [(:block/uuid (d/entity @conn :logseq.class/Journal))
+                                :logseq.property.journal/title-format formatter]]]
+         {})
+        (is (= expected-titles (mapv #(raw-block-title @conn %) journals))
+            "stored :block/title follows the new format for every existing journal")
+        (is (= expected-titles (mapv #(:block/title (d/entity @conn (:db/id %))) journals))
+            "entity-plus headings follow the new format")
+        (is (= expected-titles (mapv heading journals))
+            "worker snapshot/display titles follow the new format")
+        (is (= (set expected-titles)
+               (->> (cli-db-worker/list-pages @conn {:journal-only true})
+                    (map :block/title)
+                    set))
+            "CLI list page --journal-only shows the new format")
+        (is (= expected-titles
+               (mapv #(:block/name (d/entity @conn (:db/id %))) journals)))
+        (let [[_ page-uuid] (outliner-page/create! conn "Dec 1st, 2026" {:journal? true})
+              created (d/entity @conn [:block/uuid page-uuid])]
+          (is (= "2026-12-01" (:block/title created)))
+          (is (= "2026-12-01" (raw-block-title @conn created)))
+          (is (= "2026-12-01" (:block/name created))))
+        (finally (ldb/register-transact-pipeline-fn! identity)))))
+  (testing "display headings follow the new format even if stored titles were not rewritten"
+    (let [conn (db-test/create-conn-with-blocks [{:page {:build/journal 20261118}}])
+          journal-id (:db/id (ldb/get-journal-page-by-day @conn 20261118))]
+      (d/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd"]])
+      (let [journal (d/entity @conn journal-id)]
+        (is (= "Nov 18th, 2026" (raw-block-title @conn journal)))
+        (is (= "2026-11-18" (:block/title journal)))
+        (is (= "2026-11-18" (:block/raw-title journal)))
+        (is (= "2026-11-18" (block-handler/renderer-display-title @conn journal-id)))
+        (is (= (default-journal-name 20261118) (:block/name journal)))))))
 
 (deftest get-page-resolves-current-journal-format-test
   (let [conn (db-test/create-conn-with-blocks [{:page {:build/journal 20241216}}])
@@ -1106,12 +1181,101 @@
     (let [[_ page-uuid] (outliner-page/create! conn "Dec 16th, 2024" {:journal? true})
           page (d/entity @conn [:block/uuid page-uuid])
           journal-day (:block/journal-day page)
-          expected-title (date-time-util/int->journal-title journal-day "yyyy-MM-dd EEEE")
-          expected-name (common-util/page-name-sanity-lc expected-title)]
+          expected-title (date-time-util/int->journal-title journal-day "yyyy-MM-dd EEEE")]
       (is (= expected-title (:block/title page))
           "Journal title follows configured title format")
-      (is (= expected-name (:block/name page))
-          "Journal block/name follows the configured title"))))
+      (is (= "2024-12-16 monday" (:block/name page))))))
+
+(deftest configured-journal-format-create-delete-restore-test
+  (testing "first create stores the configured journal title and name in every view path"
+    (let [formatter "dd-MM-yyyy"
+          expected-title "15-01-2026"
+          default-title "Jan 15th, 2026"
+          conn (db-test/create-conn)]
+      (with-transact-pipeline
+        (fn []
+          (d/transact! conn [[:db/add :logseq.class/Journal
+                              :logseq.property.journal/title-format formatter]])
+          (let [[_ page-uuid] (outliner-page/create! conn default-title {:journal? true})
+                page (d/entity @conn [:block/uuid page-uuid])]
+            (is (= 20260115 (:block/journal-day page)))
+            (is (= expected-title (:block/title page)))
+            (is (= expected-title (raw-block-title @conn page)))
+            (is (= expected-title (:block/name page)))
+            (is (= expected-title (block-handler/renderer-display-title @conn (:db/id page))))
+            (is (= (:db/id page) (:db/id (ldb/get-page @conn expected-title))))
+            (is (= (:db/id page) (:db/id (ldb/get-page @conn default-title)))
+                "Default-format lookup still finds the journal by :block/journal-day")
+            (is (= expected-title
+                   (->> (cli-db-worker/list-pages @conn {:journal-only true})
+                        (some #(when (= (:db/id %) (:db/id page))
+                                 (:block/title %))))))
+            (outliner-page/delete! conn page-uuid)
+            (is (true? (ldb/recycled? (d/entity @conn (:db/id page)))))
+            (let [[_ restored-uuid] (outliner-page/create! conn expected-title {:journal? true})
+                  restored (d/entity @conn [:block/uuid restored-uuid])]
+              (is (= page-uuid restored-uuid)
+                  "Recycle restore reuses the deterministic journal uuid")
+              (is (not (ldb/recycled? restored)))
+              (is (= expected-title (:block/title restored)))
+              (is (= expected-title (raw-block-title @conn restored)))
+              (is (= expected-title (:block/name restored)))
+              (is (= expected-title (block-handler/renderer-display-title @conn (:db/id restored))))))))))
+  (testing "restore retitles a recycled journal whose stored name is still the default formatter"
+    (let [conn (db-test/create-conn)
+          [_ page-uuid] (outliner-page/create! conn "Jan 15th, 2026" {:journal? true})]
+      (d/transact! conn [[:db/add :logseq.class/Journal
+                          :logseq.property.journal/title-format "dd-MM-yyyy"]])
+      (let [page (d/entity @conn [:block/uuid page-uuid])]
+        (is (= "Jan 15th, 2026" (raw-block-title @conn page)))
+        (is (= "jan 15th, 2026" (:block/name page)))
+        (is (= "15-01-2026" (:block/title page))
+            "Entity heading follows the new format even when stored title/name do not"))
+      (with-transact-pipeline
+        (fn []
+          (outliner-page/delete! conn page-uuid)
+          (outliner-page/create! conn "15-01-2026" {:journal? true})
+          (let [restored (d/entity @conn [:block/uuid page-uuid])]
+            (is (not (ldb/recycled? restored)))
+            (is (= "15-01-2026" (:block/title restored)))
+            (is (= "15-01-2026" (raw-block-title @conn restored)))
+            (is (= "15-01-2026" (:block/name restored)))
+            (is (= "15-01-2026" (block-handler/renderer-display-title @conn (:db/id restored))))
+            (is (= (:db/id restored) (:db/id (ldb/get-page @conn "15-01-2026"))))
+            (is (= (:db/id restored) (:db/id (ldb/get-page @conn "Jan 15th, 2026"))))))))))
+
+(deftest get-case-page-prefers-ordinary-page-over-journal-title-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:build/journal 20241218}}
+               {:page {:block/title "Dec 18th, 2024"}}])
+        journal (ldb/get-journal-page-by-day @conn 20241218)
+        page (ldb/get-case-page @conn "Dec 18th, 2024")]
+    (is (ldb/journal? journal))
+    (is (some? page))
+    (is (not (ldb/journal? page)))
+    (is (= (:db/id page) (:db/id (ldb/get-case-page @conn "Dec 18th, 2024")))
+        "exact-title lookup skips journals so import cannot merge into them")
+    (is (= (:db/id journal) (:db/id (ldb/get-page @conn "Dec 18th, 2024")))
+        "get-page still resolves the journal by default name")))
+
+(deftest import-ordinary-page-does-not-merge-into-older-journal-with-same-title-test
+  (let [page-uuid (random-uuid)
+        conn (db-test/create-conn-with-blocks
+              [{:page {:build/journal 20241218}}
+               {:page {:block/title "Dec 18th, 2024"
+                       :block/uuid page-uuid}}])
+        journal (ldb/get-journal-page-by-day @conn 20241218)
+        txs (sqlite-export/build-import
+             {:pages-and-blocks
+              [{:page {:block/title "Dec 18th, 2024"}
+                :blocks [{:block/title "imported ordinary page block"}]}]}
+             @conn {})]
+    (ldb/transact! conn (sqlite-export/import-tx-data txs) {::sqlite-export/imported-data? true})
+    (let [imported (db-test/find-block-by-content @conn "imported ordinary page block")]
+      (is (some? imported))
+      (is (= page-uuid (:block/uuid (:block/page imported)))
+          "ordinary-page import matches the non-journal page, not the older journal")
+      (is (not= (:block/uuid journal) (:block/uuid (:block/page imported)))))))
 
 (deftest apply-template-today-dynamic-variable-persists-journal-ref-test
   (testing "apply-template stores <% today %> as a DB graph id ref to the journal page"
@@ -1162,7 +1326,6 @@
           tomorrow (date-time-util/ms->journal-day (+ (js/Date.now) (* 24 60 60 1000)))
           journal-title-format "yyyy-MM-dd"
           expected-tomorrow-title (date-time-util/int->journal-title tomorrow journal-title-format)
-          expected-tomorrow-name (common-util/page-name-sanity-lc expected-tomorrow-title)
           conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
                  [{:page {:build/journal today}
@@ -1198,7 +1361,7 @@
               raw-title (raw-block-title @conn inserted-block)]
           (is (some? tomorrow-page))
           (is (= expected-tomorrow-title (:block/title tomorrow-page)))
-          (is (= expected-tomorrow-name (:block/name tomorrow-page)))
+          (is (= expected-tomorrow-title (:block/name tomorrow-page)))
           (is (some? inserted-block))
           (is (= expected-raw-title raw-title))
           (is (= (str "date " (page-ref/->page-ref (:block/title tomorrow-page)))
@@ -1289,7 +1452,6 @@
         tomorrow (date-time-util/ms->journal-day (+ (js/Date.now) (* 24 60 60 1000)))
         journal-title-format "yyyy-MM-dd"
         expected-tomorrow-title (date-time-util/int->journal-title tomorrow journal-title-format)
-        expected-tomorrow-name (common-util/page-name-sanity-lc expected-tomorrow-title)
         conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
                [{:page {:build/journal today}
@@ -1317,7 +1479,7 @@
             raw-title (raw-block-title @conn inserted-block)]
         (is (some? tomorrow-page))
         (is (= expected-tomorrow-title (:block/title tomorrow-page)))
-        (is (= expected-tomorrow-name (:block/name tomorrow-page)))
+        (is (= expected-tomorrow-title (:block/name tomorrow-page)))
         (is (some? inserted-block))
         (is (= expected-raw-title raw-title))
         (is (= (str "auto " (page-ref/->page-ref (:block/title tomorrow-page)))
@@ -1673,6 +1835,38 @@
       (finally
         (ldb/register-transact-pipeline-fn! identity)))))
 
+(deftest page-to-block-repoints-descendant-block-page-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Alpha"}}
+               {:page {:block/title "Beta"}
+                :blocks [{:block/title "First"
+                          :build/children [{:block/title "Second"}]}]}])
+        parent (db-test/find-page-by-title @conn "Alpha")
+        nested (db-test/find-page-by-title @conn "Beta")
+        child (db-test/find-block-by-content @conn "First")
+        grandchild (db-test/find-block-by-content @conn "Second")]
+    (with-transact-pipeline
+      (fn []
+        (outliner-core/move-blocks! conn [nested] parent {:sibling? false})
+        (let [nested' (d/entity @conn (:db/id nested))
+              child' (d/entity @conn (:db/id child))
+              grandchild' (d/entity @conn (:db/id grandchild))]
+          (is (ldb/internal-page? nested'))
+          (is (= [(:db/id nested') (:db/id nested')]
+                 (mapv (comp :db/id :block/page) [child' grandchild'])))
+          (outliner-property/delete-property-value! conn (:db/id nested') :block/tags :logseq.class/Page)
+          (let [demoted (d/entity @conn (:db/id nested'))
+                child-after (d/entity @conn (:db/id child'))
+                grandchild-after (d/entity @conn (:db/id grandchild'))]
+            (is (not (ldb/page? demoted)))
+            (is (nil? (:block/name demoted)))
+            (is (= [(:db/id parent) (:db/id demoted) (:db/id child-after)]
+                   (mapv (comp :db/id :block/parent) [demoted child-after grandchild-after]))
+                "Page conversion preserves the outline structure")
+            (is (= [(:db/id parent) (:db/id parent) (:db/id parent)]
+                   (mapv (comp :db/id :block/page) [demoted child-after grandchild-after]))
+                "The demoted block and its descendants belong to the parent page")))))))
+
 (defn- block-ref-ids
   [block]
   (set (map :db/id (:block/refs block))))
@@ -1881,3 +2075,50 @@
           (is (not (ldb/internal-page? converted)))
           (is (= (:db/id page) (:db/id converted)))
           (is (some? (:block/name converted))))))))
+
+(deftest user-page-is-created-only-by-a-tx-that-references-it-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "page1"}
+                :blocks [{:block/title "target"}]}])
+        user-uuid (random-uuid)
+        id-token (str "header."
+                      (-> (js/JSON.stringify #js {:sub (str user-uuid)
+                                                  :cognito:username "member"
+                                                  :email "member@example.com"})
+                          js/btoa
+                          (string/replace "+" "-")
+                          (string/replace "/" "_"))
+                      ".signature")
+        target (db-test/find-block-by-content @conn "target")
+        inserted-uuid (random-uuid)
+        state-prev @worker-state/*state]
+    (swap! worker-state/*state assoc :auth/id-token id-token)
+    (try
+      (with-transact-pipeline
+        #(ldb/transact! conn [(ldb/kv :logseq.kv/graph-remote? true)]
+                        {:persist-op? false}))
+      (is (nil? (d/entity @conn [:block/uuid user-uuid]))
+          "A tx without new blocks must not create the user page.")
+      (let [tx-report* (atom nil)]
+        (d/listen! conn ::capture (fn [tx-report] (reset! tx-report* tx-report)))
+        (with-transact-pipeline
+          #(outliner-core/insert-blocks!
+            conn
+            [{:block/uuid inserted-uuid
+              :block/title "inserted"
+              :block/page (:db/id (:block/page target))}]
+            target
+            {:sibling? true
+             :keep-uuid? true}))
+        (d/unlisten! conn ::capture)
+        (let [user-page (d/entity @conn [:block/uuid user-uuid])]
+          (is (= (:db/id user-page)
+                 (:db/id (:logseq.property/created-by-ref
+                          (d/entity @conn [:block/uuid inserted-uuid])))))
+          (is (some #(and (= (:db/id user-page) (:e %))
+                          (= :block/uuid (:a %))
+                          (:added %))
+                    (:tx-data @tx-report*))
+              "The user page is created in the same tx as its first reference.")))
+      (finally
+        (reset! worker-state/*state state-prev)))))

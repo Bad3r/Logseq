@@ -15,6 +15,7 @@
    [logseq.e2e.util :as util]
    [wally.main :as w])
   (:import
+   (com.google.gson JsonObject)
    (com.microsoft.playwright Locator$ClickOptions)
    (com.microsoft.playwright.options KeyboardModifier)
    (java.util.function Consumer)))
@@ -962,7 +963,11 @@
 (deftest enter-delete-keeps-text-and-cursor-on-the-previous-block
   (b/new-block "rapid delete start")
   (k/enter)
+  ;; Backspace before the insert lands is a no-op on an empty pending block
+  ;; and later keys are buffered onto that block instead of the source.
+  (util/wait-edit-content "")
   (k/backspace)
+  (util/wait-edit-content "rapid delete start")
   (util/press-seq " tail")
   (util/wait-timeout 800)
   (let [{:keys [value focused selectionStart selectionEnd]}
@@ -1054,6 +1059,167 @@
     (is (nil? (ls-api-call! :editor.getBlock block-uuid)))
     (assert/assert-have-count (str "#ls-block-" block-uuid) 0)))
 
+(defn- wait-for-order-list!
+  [block-uuid present?]
+  (let [selector (str "#ls-block-" block-uuid " > .block-main-container .as-order-list")]
+    (if present?
+      (w/wait-for selector)
+      (w/wait-for-not-visible selector))))
+
+(defn- editing-block-uuid
+  []
+  (.evaluate (util/get-editor) "input => input.closest('.ls-block').getAttribute('blockid')"))
+
+(defn- assert-list-number!
+  [block-uuid number]
+  (-> (w/-query (str "#ls-block-" block-uuid " > .block-main-container .as-order-list label"))
+      assert/assert-that
+      (.hasText (str number "."))))
+
+(deftest numbered-list-updates-as-blocks-move-test
+  (b/save-block "plain")
+  (b/new-block "")
+  (util/press-seq "1. ")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/press-seq "first item")
+    (ls-api-call! :editor.setBlockIcon first-id "tabler-icon" "star")
+    (assert/assert-is-visible (str "#ls-block-" first-id " .as-order-list .icon-cp-container"))
+    (assert-list-number! first-id 1)
+    (b/new-block "second item")
+    (let [second-id (editing-block-uuid)]
+      (b/new-block "third item")
+      (let [third-id (editing-block-uuid)]
+        (assert-list-number! third-id 3)
+        (util/exit-edit)
+        (is (w/eval-js
+             "ids => {
+                const rows = ids.map(id => document.querySelector('#ls-block-' + id + ' > .block-main-container'));
+                const positions = rows.map(row => {
+                  const marker = row.querySelector('.as-order-list label');
+                  const range = document.createRange();
+                  range.selectNodeContents(marker);
+                  return [range.getBoundingClientRect().right,
+                          row.querySelector('.block-content').getBoundingClientRect().left];
+                });
+                return positions.every(([marker, content]) =>
+                  Math.abs(marker - positions[0][0]) < 1 && Math.abs(content - positions[0][1]) < 1);
+              }"
+             [first-id second-id third-id])
+            "Numbered rows with and without icons align their markers and text")
+        (b/jump-to-block "first item")
+        (util/move-cursor-to-start)
+        (k/enter)
+        (assert-list-number! first-id 2)
+        (assert-list-number! (editing-block-uuid) 1)
+        (k/enter)
+        (assert-list-number! first-id 1)
+        (util/exit-edit)
+        (b/jump-to-block "second item")
+        (k/tab)
+        (assert-list-number! second-id "a")
+        (assert-list-number! third-id 2)
+        (k/shift+tab)
+        (assert-list-number! second-id 2)
+        (assert-list-number! third-id 3)
+        (util/exit-edit)
+        (b/jump-to-block "third item")
+        (k/meta+shift+arrow-up)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (util/exit-edit)
+        (b/undo)
+        (assert-list-number! second-id 2)
+        (assert-list-number! third-id 3)
+        (b/redo)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (w/refresh)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (b/jump-to-block "third item")
+        (util/move-cursor-to-start)
+        (k/backspace)
+        (assert-list-number! second-id 1)
+        (util/exit-edit)
+        (ls-api-call! :editor.removeBlock third-id)
+        (assert-list-number! second-id 2)
+        (b/undo)
+        (b/assert-blocks-visible ["third item"])
+        (wait-for-order-list! third-id false)
+        (assert-list-number! second-id 1)))))
+
+(deftest numbered-list-preserves-input-and-supports-unformatting-test
+  ;; Both input events arrive before the list property transaction returns.
+  (w/eval-js
+   "() => {
+      const input = document.activeElement;
+      for (const chars of ['1. ', 'first item']) {
+        input.setRangeText(chars, input.selectionStart, input.selectionEnd, 'end');
+        input.dispatchEvent(new InputEvent('input', {
+          data: chars, inputType: 'insertText', bubbles: true
+        }));
+      }
+    }")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/wait-edit-content "first item")
+    (let [plain (ls-api-call! :editor.insertBlock first-id "plain item"
+                              {:sibling true :autoOrderedList false})]
+      (b/assert-blocks-visible ["plain item"])
+      (wait-for-order-list! (get plain "uuid") false))
+    (util/move-cursor-to-start)
+    (k/backspace)
+    (wait-for-order-list! first-id false)
+    (util/wait-edit-content "first item")))
+
+(deftest enter-in-an-empty-numbered-child-outdents-test
+  (util/press-seq "1. ")
+  (let [parent-id (editing-block-uuid)]
+    (assert-list-number! parent-id 1)
+    (util/press-seq "parent")
+    (b/new-block "child")
+    (let [child-id (editing-block-uuid)]
+      (k/tab)
+      (assert-list-number! child-id "a")
+      (b/new-block "")
+      (let [empty-id (editing-block-uuid)]
+        (assert-list-number! empty-id "b")
+        (k/enter)
+        (assert-list-number! empty-id 2)
+        (assert-list-number! child-id "a")
+        (is (= empty-id (editing-block-uuid)))))))
+
+(deftest backspace-deletes-empty-block-after-removing-ordered-list-test
+  (testing "after Backspace removes an ordered-list marker, the next Backspace deletes the empty block"
+    (let [journal (ls-api-call! :editor.createJournalPage
+                                (str (java.time.Instant/now)))]
+      (ls-api-call! :app.pushState "page" {:name (get journal "uuid")} nil)
+      (-> (w/-query "div[data-testid='page title'] .block-title-wrap")
+          assert/assert-that
+          (.hasText (get journal "title"))))
+    (b/open-last-block)
+    (when-not (string/blank? (or (util/get-edit-content) ""))
+      (b/new-block ""))
+    (util/press-seq "1. ")
+    (util/wait-edit-content "")
+    (let [first-uuid (.getAttribute (util/get-edit-block-container) "blockid")]
+      (wait-for-order-list! first-uuid true)
+      (util/press-seq "first")
+      (b/new-block "second")
+      (let [second-uuid (.getAttribute (util/get-edit-block-container) "blockid")]
+        (wait-for-order-list! second-uuid true)
+        (dotimes [_ (count "second")]
+          (k/backspace))
+        (util/wait-edit-content "")
+        (k/backspace)
+        (wait-for-order-list! second-uuid false)
+        (k/backspace)
+        (is (nil? (ls-api-call! :editor.getBlock second-uuid)))
+        (assert/assert-have-count (str "#ls-block-" second-uuid) 0)
+        (util/wait-edit-content "first")
+        (is (= first-uuid (.getAttribute (util/get-edit-block-container) "blockid")))))))
+
 (defn- press-keys-in-one-turn!
   "Dispatch the keys in a single JS turn so they arrive while Enter's insert
   is still pending in the db worker. Playwright's default slow-mo would
@@ -1067,9 +1233,16 @@
         if (key === 'Backspace') return 8;
         if (key === 'Tab') return 9;
         if (key === 'Escape') return 27;
+        if (key === ' ') return 32;
+        if (key === '.') return 190;
         return key.toUpperCase().charCodeAt(0);
       };
-      const codeOf = (key) => key.length === 1 ? ('Key' + key.toUpperCase()) : key;
+      const codeOf = (key) => {
+        if (key === ' ') return 'Space';
+        if (key === '.') return 'Period';
+        if (/^[0-9]$/.test(key)) return 'Digit' + key;
+        return key.length === 1 ? ('Key' + key.toUpperCase()) : key;
+      };
       const target = document.activeElement;
       for (const key of keys) {
         const keyCode = keyCodeOf(key);
@@ -1093,6 +1266,20 @@
   (mapv (fn [block]
           (or (get block "content") (get block "title") ""))
         (ls-api-call! :editor.getPageBlocksTree page-name)))
+
+(deftest fast-numbered-list-prefix-continues-next-item-test
+  (b/save-block "lead in")
+  (press-keys-in-one-turn! ["Enter" "1" "." " " "f" "i" "r" "s" "t"])
+  (-> (w/-query util/editor-q) assert/assert-that (.hasValue "first"))
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (b/new-block "second")
+    (let [second-id (editing-block-uuid)]
+      (assert-list-number! second-id 2)
+      (util/exit-edit)
+      (w/refresh)
+      (assert-list-number! first-id 1)
+      (assert-list-number! second-id 2))))
 
 (defn- fast-pending-insert-keys-leave-titles
   [keys]
@@ -1491,6 +1678,25 @@
       (assert/assert-editor-mode)
       (is (= source (util/get-edit-content))))))
 
+(deftest typing-immediately-after-page-creation-test
+  (b/new-block "")
+  (util/press-seq "Planning meeting [[Orchid Launch")
+  (assert/assert-is-visible
+   (loc/filter ".ui__popover-content a.menu-link.chosen" :has-text "New page Orchid Launch"))
+  (w/eval-js
+   "() => document.activeElement.addEventListener('keyup', ({target}) => {
+      const text = ' #Research';
+      target.setRangeText(text, target.selectionStart, target.selectionEnd, 'end');
+      target.dispatchEvent(new InputEvent('input', {
+        data: text, inputType: 'insertText', bubbles: true
+      }));
+    }, {once: true})")
+  (k/enter)
+  (.waitForFunction (w/get-page) "async () => !!(await logseq.api.get_page('Orchid Launch'))")
+  (let [{:keys [value selectionStart selectionEnd]} (editor-input-state)]
+    (is (= "Planning meeting [[Orchid Launch]] #Research" value))
+    (is (= (count value) selectionStart selectionEnd))))
+
 (deftest page-and-tag-autocomplete-test
   (testing "page and tag autocomplete update, insert and open existing/new targets"
     (p/new-page "autocomplete existing page")
@@ -1775,6 +1981,42 @@
       (let [{:keys [missing-blocks] :as copy-result}
             (wait-for-copied-blocks! ["copy parent" "copy child"])]
         (is (empty? missing-blocks) (pr-str copy-result))))))
+
+(deftest clipboard-preserves-numbered-list-after-source-changes-test
+  (util/press-seq "1. ")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/press-seq "copied first")
+    (util/exit-edit)
+    (let [second-block (ls-api-call! :editor.insertBlock first-id "copied second"
+                                     {:sibling true :autoOrderedList false})
+          second-id (get second-block "uuid")
+          pasted-markers ".ls-page-blocks .as-order-list label"]
+      (b/jump-to-block "copied second")
+      (b/select-blocks 2)
+      (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 2)
+      (k/press "t")
+      (k/press "n")
+      (assert-list-number! second-id 2)
+      (clipboard-text! "")
+      (b/copy)
+      (.waitForFunction (w/get-page)
+                        "async () => (await navigator.clipboard.read()).some(
+                           item => item.types.includes('web application/logseq'))")
+      (k/press "t")
+      (k/press "n")
+      (wait-for-order-list! first-id false)
+      (wait-for-order-list! second-id false)
+      (p/new-page "numbered clipboard target")
+      (b/paste)
+      (b/assert-blocks-visible ["copied first"])
+      (util/wait-edit-content "copied second")
+      (-> (w/-query pasted-markers) assert/assert-that (.hasText (into-array String ["1." "2."])))
+      (util/exit-edit)
+      (b/undo)
+      (assert/assert-have-count pasted-markers 0)
+      (b/redo)
+      (-> (w/-query pasted-markers) assert/assert-that (.hasText (into-array String ["1." "2."]))))))
 
 (deftest plain-multiline-and-html-paste-test
   (testing "paste mode preserves cursor text, multiline structure and safe rich content"
@@ -2087,6 +2329,61 @@
       (assert/assert-is-visible
        (loc/filter ".ls-page-blocks .block-title-wrap" :has-text marker))
       (is (some #(= marker %) (util/get-page-blocks-contents))))))
+
+(defn- edit-first-page-ref! [target]
+  (let [source "Before [[Alpha]] then [[Beta]]"]
+    (b/new-block target)
+    (b/new-block "")
+    (w/fill util/editor-q source)
+    (util/exit-edit)
+    (k/enter)
+    (assert-editor-value! source)
+    (k/press "Home")
+    (util/repeat-keyboard (count "Before [[Alpha") "ArrowRight")))
+
+(defn- assert-page-ref-after-click! [target]
+  (assert-editor-value! "Before [[AlphaExtra]] then [[Beta]]")
+  (b/jump-to-block target)
+  (assert-editor-value! target)
+  (-> (w/-query ".ls-page-blocks .page-reference .page-ref")
+      assert/assert-that
+      (.hasText (into-array String ["AlphaExtra" "Beta"]))))
+
+(deftest cross-block-click-persists-page-ref-edit-with-open-popup-test
+  (testing "clicking another block while page search is open flushes the edited reference"
+    (let [target "popup click target"]
+      (edit-first-page-ref! target)
+      (util/press-seq "Extra")
+      (assert/assert-is-visible "[data-editor-popup-ref='page-search']")
+      (assert-page-ref-after-click! target))))
+
+(deftest ime-cross-block-click-persists-page-ref-edit-test
+  (testing "page search opens during composition and closes before the click"
+    (let [target "ime popup click target"
+          page (w/get-page)
+          popup "[data-editor-popup-ref='page-search']"]
+      (edit-first-page-ref! target)
+      (let [cdp (.newCDPSession (.context page) page)]
+        (try
+          (.send cdp "Input.imeSetComposition"
+                 (doto (JsonObject.)
+                   (.addProperty "text" "g")
+                   (.addProperty "selectionStart" 1)
+                   (.addProperty "selectionEnd" 1)))
+          (.send cdp "Input.dispatchKeyEvent"
+                 (doto (JsonObject.)
+                   (.addProperty "type" "keyUp")
+                   (.addProperty "key" "g")
+                   (.addProperty "code" "KeyG")))
+          (assert/assert-is-visible popup)
+          (.send cdp "Input.insertText" (doto (JsonObject.) (.addProperty "text" "Extra")))
+          (finally
+            (.detach cdp))))
+      (assert-editor-value! "Before [[AlphaExtra]] then [[Beta]]")
+      (assert/assert-is-visible (loc/filter popup :has-text "AlphaExtra"))
+      (k/enter)
+      (assert/assert-is-hidden popup)
+      (assert-page-ref-after-click! target))))
 
 (deftest page-ref-navigate-persists-edit-buffer-with-open-popup-test
   (testing "clicking a page-ref while the page-search popup is open still flushes the editor"

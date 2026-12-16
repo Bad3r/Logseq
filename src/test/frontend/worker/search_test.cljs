@@ -18,6 +18,10 @@
   [sql]
   (count (re-seq #"\?" sql)))
 
+(defn- empty-search-conn
+  []
+  (d/create-conn {:block/uuid {:db/unique :db.unique/identity}}))
+
 (defn- checking-db
   []
   #js {:exec (fn [opts]
@@ -262,11 +266,11 @@
                     search/search-result->block-result
                     (fn [_conn _q _code-class _option result]
                       result)]
-        (is (empty? (search/search-blocks (atom :large-db) db "\"" {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "foo \"bar" {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "foo \"bar AND baz" {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "foo \"bar or baz" {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "foo \"bar not baz" {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "\"" {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "foo \"bar" {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "foo \"bar AND baz" {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "foo \"bar or baz" {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "foo \"bar not baz" {:limit 10})))
         (is (= ["\"\"\"\"*"
                 "\"foo \"\"bar\"*"
                 "\"foo \"\"bar AND baz\"*"
@@ -287,12 +291,12 @@
                     search/search-result->block-result
                     (fn [_conn _q _code-class _option result]
                       (assoc result :block/uuid (uuid (:id result))))]
-        (is (empty? (search/search-blocks (atom :large-db) db "xxx and " {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "xxx AND " {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "xxx or " {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "xxx NOT " {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "xxx & " {:limit 10})))
-        (is (empty? (search/search-blocks (atom :large-db) db "xxx | " {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "xxx and " {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "xxx AND " {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "xxx or " {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "xxx NOT " {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "xxx & " {:limit 10})))
+        (is (empty? (search/search-blocks (empty-search-conn) db "xxx | " {:limit 10})))
         (is (= ["\"xxx AND \"*"
                 "\"xxx AND \"*"
                 "\"xxx OR \"*"
@@ -313,7 +317,7 @@
                             (when-not (= expected actual)
                               (throw (js/Error. (str "Bind index " (inc expected) " is out of range."))))
                             #js []))}]
-      (is (empty? (search/search-blocks (atom :large-db) db "alpha" {:limit 10})))
+      (is (empty? (search/search-blocks (empty-search-conn) db "alpha" {:limit 10})))
       (is (not-any? #(string/includes? % "order by rank") @calls)))))
 
 (deftest search-blocks-fuzzy-matches-from-search-db
@@ -333,7 +337,7 @@
                     search/search-result->block-result
                     (fn [_conn _q _code-class _option result]
                       (assoc result :block/uuid (uuid (:id result))))]
-        (let [result (vec (search/search-blocks (atom :large-db) db "nwp" {:limit 10}))]
+        (let [result (vec (search/search-blocks (empty-search-conn) db "nwp" {:limit 10}))]
           (is (= [{:id "67e55044-10b1-426f-9247-bb680e5fe0c8"
                    :page "67e55044-10b1-426f-9247-bb680e5fe0c8"
                    :title "New Project"}]
@@ -357,7 +361,7 @@
                     search/search-result->block-result
                     (fn [_conn _q _code-class _option result]
                       (assoc result :block/uuid (uuid (:id result))))]
-        (let [result (vec (search/search-blocks (atom :large-db) db "grün" {:limit 10}))]
+        (let [result (vec (search/search-blocks (empty-search-conn) db "grün" {:limit 10}))]
           (is (= [{:id page-id
                    :page page-id
                    :title "Grun"}]
@@ -387,7 +391,7 @@
                     search/search-result->block-result
                     (fn [_conn _q _code-class _option result]
                       result)]
-        (let [result (vec (search/search-blocks (atom :large-db) db "nwp" {:limit 10}))]
+        (let [result (vec (search/search-blocks (empty-search-conn) db "nwp" {:limit 10}))]
           (is (some #(= page-id (:id %)) result))
           (is (= page-id (:id (first result))))
           (is (some #(string/includes? % "id = page") @calls))
@@ -413,7 +417,7 @@
                     search/search-result->block-result
                     (fn [_conn _q _code-class _option result]
                       result)]
-        (let [result (vec (search/search-blocks (atom :large-db)
+        (let [result (vec (search/search-blocks (empty-search-conn)
                                                 db
                                                 "page 10000"
                                                 {:limit 10}))]
@@ -457,7 +461,7 @@
                     search/search-result->block-result
                     (fn [_conn _q _code-class _option result]
                       (assoc result :block/uuid (uuid (:id result))))]
-        (let [result (vec (search/search-blocks (atom :large-db)
+        (let [result (vec (search/search-blocks (empty-search-conn)
                                                 db
                                                 "block"
                                                 {:limit 10
@@ -497,7 +501,7 @@
                     d/db? (constantly true)
                     d/datoms (fn [& _]
                                (throw (js/Error. "direct page scan should not run for exact tag title queries")))]
-        (let [result (vec (search/search-blocks (atom :large-db)
+        (let [result (vec (search/search-blocks (empty-search-conn)
                                                 db
                                                 "#Movies"
                                                 {:limit 10}))]
@@ -535,7 +539,7 @@
                     d/db? (constantly true)
                     d/datoms (fn [& _]
                                (throw (js/Error. "direct page scan should not run after exact title hits")))]
-        (let [result (vec (search/search-blocks (atom :large-db)
+        (let [result (vec (search/search-blocks (empty-search-conn)
                                                 db
                                                 "Tag"
                                                 {:limit 10}))]
@@ -625,7 +629,7 @@
                     (fn [_conn _q _code-class _option result]
                       (assoc result :block/uuid (uuid (:id result))))]
         (is (= 10
-               (count (search/search-blocks (atom :large-db)
+               (count (search/search-blocks (empty-search-conn)
                                             (checking-db)
                                             "logseq"
                                             {:limit 10 :enable-snippet? false}))))))))
@@ -651,7 +655,7 @@
                                (get blocks (str id)))
                     ldb/page? (constantly false)
                     ldb/built-in? (constantly false)]
-        (let [result (search/search-blocks (atom :large-db)
+        (let [result (search/search-blocks (empty-search-conn)
                                            (checking-db)
                                            "logseq"
                                            {:limit 10
@@ -684,6 +688,23 @@
           (is (not (contains? result :block/tags)))
           (is (not (contains? result :logseq.property/icon)))
           (is (not (contains? result :alias))))))))
+
+(deftest page-reference-search-disambiguates-targets-test
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks [{:page {:block/title "Orchid"}
+                                   :blocks [{:block/title "Launch"}]}]})
+        page (ldb/get-page @conn "Orchid")
+        block (db-test/find-block-by-content @conn "Launch")
+        target (fn [entity]
+                 (:page-ref (#'search/search-result->block-result
+                             conn (:block/title entity) nil
+                             {:page-ref? true :enable-snippet? false}
+                             {:id (str (:block/uuid entity)) :title (:block/title entity)})))]
+    (is (= "Orchid" (target page)))
+    (is (= (:block/uuid block) (target block)))
+    (d/transact! conn [{:block/title "Orchid" :block/name "orchid"
+                        :block/uuid (random-uuid) :block/tags [:logseq.class/Page]}])
+    (is (= (:block/uuid page) (target page)))))
 
 (deftest search-result-includes-canonical-breadcrumb-test
   (let [conn (db-test/create-conn-with-blocks
@@ -1228,7 +1249,7 @@
                     ldb/hidden? (constantly false)
                     ldb/page? (constantly false)
                     ldb/built-in? (constantly false)]
-        (let [result (vec (search/search-blocks (atom :db)
+        (let [result (vec (search/search-blocks (empty-search-conn)
                                                 (checking-db)
                                                 vector-index
                                                 "meaning based query"
@@ -1276,7 +1297,7 @@
                                     (true? (:logseq.property/built-in? block)))
                     ldb/class? (fn [block]
                                  (= (:db/id block) 905))]
-        (let [result (vec (search/search-blocks (atom :db)
+        (let [result (vec (search/search-blocks (empty-search-conn)
                                                 (checking-db)
                                                 vector-index
                                                 "manu spurs"
@@ -1326,7 +1347,7 @@
                     ldb/hidden? (constantly false)
                     ldb/page? (constantly false)
                     ldb/built-in? (constantly false)]
-        (let [result (doall (search/search-blocks (atom :db)
+        (let [result (doall (search/search-blocks (empty-search-conn)
                                                   (checking-db)
                                                   vector-index
                                                   "semantic large graph"
@@ -1384,7 +1405,7 @@
                     ldb/hidden? (constantly false)
                     ldb/page? (constantly false)
                     ldb/built-in? (constantly false)]
-        (let [result (vec (search/search-blocks (atom :db)
+        (let [result (vec (search/search-blocks (empty-search-conn)
                                                db
                                                vector-index
                                                "alpha"
@@ -1429,7 +1450,7 @@
                     ldb/hidden? (constantly false)
                     ldb/page? (constantly false)
                     ldb/built-in? (constantly false)]
-        (let [result (vec (search/search-blocks (atom :db)
+        (let [result (vec (search/search-blocks (empty-search-conn)
                                                 db
                                                 vector-index
                                                 "alpha"
@@ -1486,7 +1507,7 @@
                                        :vector-score 0.68
                                        :title "generic tagged result"
                                        :vector-title "Block: generic tagged result"}])}
-              result (vec (search/search-blocks (atom :db)
+              result (vec (search/search-blocks (empty-search-conn)
                                                 db
                                                 vector-index
                                                 "manu spurs"
@@ -1760,6 +1781,152 @@
   (let [dir (node-helper/create-tmp-dir "search-db")]
     (#'platform-node/open-sqlite-db nil {:path (node-path/join dir "search.sqlite")})))
 
+(deftest search-blocks-keeps-page-name-prefixes-among-many-keyword-matches
+  (async done
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "Long parent page name"}
+                  :blocks (mapv (fn [n] {:block/title (str "Policy public reference " n)})
+                                (range 105))}
+                 {:page {:block/title "Pólicy públic"}}])
+          parent (ldb/get-page @conn "Long parent page name")
+          target (ldb/get-page @conn "Pólicy públic")]
+      (d/transact! conn [[:db/add (:db/id target) :block/parent (:db/id parent)]
+                         [:db/add (:db/id target) :block/order "a"]])
+      (-> (p/let [db (<open-search-db)
+                  target (d/entity @conn (:db/id target))
+                  blocks (concat (:block/_page (d/entity @conn (:db/id parent))) [target])]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv search/block->index blocks)))
+            (let [opts {:limit 10 :search-limit 100 :enable-snippet? false}
+                  first-match (fn [query opts]
+                                (:block/uuid (first (search/search-blocks conn db query opts))))]
+              (is (= (:block/uuid target) (first-match "policy" opts)))
+              (is (= (:block/uuid target) (first-match "policy pu" opts)))
+              (is (= (:block/uuid target) (first-match "po" opts)))
+              (doseq [q ["po" "policy pu"]]
+                (is (= (:block/uuid target)
+                       (first-match q {:node-picker? true :limit 20 :enable-snippet? false}))))
+              (is (= (:block/uuid target) (first-match "policy pu" (assoc opts :page-only? true))))
+              (is (not= (:block/uuid target) (first-match "policy pu" (assoc opts :page (str (:block/uuid parent))))))
+              (is (empty? (#'search/page-name-prefix-results @conn db "policy pu" 100 false)))
+              (is (= (str (:block/uuid target))
+                     (:id (first (#'search/page-name-prefix-results @conn db "pólicy pú" 100 false))))))
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
+(deftest scoped-node-search-skips-unrelated-and-hidden-batches-before-limiting
+  (async done
+    (let [conn (db-test/create-conn-with-blocks [{:page {:block/title "Notes"}}])
+          page-id (:db/id (ldb/get-page @conn "Notes"))
+          node (fn [title tags]
+                 {:block/uuid (random-uuid) :block/title title :block/page page-id :block/tags tags})
+          target (node "Landing" [:user.class/Leaf :user.class/Other])
+          rows (concat (repeatedly 130 #(node "Landing" [:user.class/Other]))
+                       (repeatedly 100 #(assoc (node "Landing" [:user.class/Leaf]) :logseq.property/hide? true))
+                       (map #(node (str "Landing " %) [:user.class/Leaf]) (range 105))
+                       (map #(node (str "Filler " %) [:user.class/Leaf]) (range 300))
+                       [target (node "Locator Needle" [:user.class/Leaf])
+                        (node "Москва" [:user.class/Leaf :user.class/Small])
+                        (node "Landing" [:user.class/Small])])]
+      (d/transact! conn [{:db/ident :user.class/Other :block/title "Other" :block/tags :logseq.class/Tag}
+                         {:db/ident :user.class/Small :block/title "Small" :block/tags :logseq.class/Tag}
+                         {:db/ident :user.class/Leaf :block/title "Leaf" :block/tags :logseq.class/Tag}])
+      (d/transact! conn (vec rows))
+      (-> (p/let [db (<open-search-db)
+                  leaf (:db/id (d/entity @conn :user.class/Leaf))
+                  small (:db/id (d/entity @conn :user.class/Small))
+                  lookup (fn [query limit & [class-id]]
+                           (search/search-blocks conn db query
+                                                 {:node-picker? true :node-class-ids #{(or class-id leaf)}
+                                                  :limit limit :enable-snippet? false}))]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv #(search/block->index (d/entity @conn [:block/uuid (:block/uuid %)])) rows)))
+            (doseq [limit [20 100]]
+              (let [results (lookup "landing" limit)]
+                (is (= (:block/uuid target) (:block/uuid (first results))))
+                (is (= limit (count (distinct (map :block/uuid results)))))
+                (is (every? #(some #{leaf} (map :db/id (:block/tags %))) results))))
+            (is (= ["Locator Needle"] (map :block/title (lookup "lcndle" 20))))
+            (is (= ["Landing 104"] (map :block/title (lookup "landing 104" 20))))
+            (doseq [class-id [small leaf]]
+              (is (= ["Москва"] (map :block/title (lookup "мо" 20 class-id))))
+              (is (= ["Landing"] (map :block/title (lookup "#landing" 20 class-id))))
+              (is (empty? (lookup "/" 20 class-id))))
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
+(deftest node-picker-ranks-multiword-blocks-before-taking-the-first-page
+  (async done
+    (let [titles (concat (map #(str "Blue sky note " %) (range 25))
+                         (map #(str "Plan for the project " %) (range 25))
+                         ["Blue sky" "Project plan overview"])
+          conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "Notes"} :blocks (mapv #(hash-map :block/title %) titles)}])]
+      (-> (p/let [db (<open-search-db)
+                  blocks (mapv #(db-test/find-block-by-content @conn %) titles)]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv search/block->index blocks)))
+            (let [first-title (fn [q]
+                                (-> (search/search-blocks conn db q {:node-picker? true :limit 20 :enable-snippet? false})
+                                    first :block/title))]
+              (is (= "Blue sky" (first-title "blue sky")))
+              (is (= "Project plan overview" (first-title "project plan"))))
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
+(deftest search-blocks-ranks-page-prefixes-before-applying-candidate-limit
+  (async done
+    (let [titles (conj (mapv #(str "Project Archive " %) (range 105)) "Project Z")
+          conn (db-test/create-conn-with-blocks (mapv (fn [title] {:page {:block/title title}}) titles))
+          pages (mapv #(ldb/get-page @conn %) titles)]
+      (-> (p/let [db (<open-search-db)]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv search/block->index pages)))
+            (is (= "Project Z"
+                   (:block/title (first (search/search-blocks conn db "project"
+                                                             {:limit 10
+                                                              :search-limit 100
+                                                              :enable-snippet? false})))))
+            (let [reads (volatile! 0)
+                  entity d/entity
+                  results (with-redefs [d/entity (fn [db id]
+                                                   (when (and (vector? id) (= :block/uuid (first id)))
+                                                     (vswap! reads inc))
+                                                   (entity db id))]
+                            (search/search-blocks conn db "project"
+                                                  {:node-picker? true :limit 10 :enable-snippet? false}))]
+              (is (= "Project Z" (:block/title (first results))))
+              (is (< @reads 60) "The picker resolves a bounded candidate window before ranking"))
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
+(deftest search-blocks-counts-a-keyword-candidate-once-in-hybrid-ranking
+  (async done
+    (let [titles ["Policy public reference" "Reference: policy publicity"
+                  "Policy public" "Unrelated semantic hit"]
+          conn (db-test/create-conn-with-blocks (mapv (fn [title] {:page {:block/title title}}) titles))
+          pages (mapv #(ldb/get-page @conn %) titles)
+          vector-index {:query (fn [& _]
+                                 [{:id (str (:block/uuid (last pages)))
+                                   :vector-score 0.8}])}]
+      (-> (p/let [db (<open-search-db)]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv search/block->index pages)))
+            (is (= "Policy public"
+                   (:block/title (first (search/search-blocks conn db vector-index "policy pu"
+                                                             {:limit 10
+                                                              :search-limit 2
+                                                              :enable-snippet? false
+                                                              :feature/enable-semantic-search? true
+                                                              :query-embedding [0.1]})))))
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
 (deftest journal-format-change-reindexes-journal-and-referrers-test
   (async done
     (let [conn (db-test/create-conn-with-blocks
@@ -1806,7 +1973,7 @@
   (with-redefs [search/combine-results (fn [_db results] results)
                 search/search-result->block-result (fn [_conn _q _code-class _option result]
                                                      (assoc result :block/uuid (uuid (:id result))))]
-    (set (map :id (search/search-blocks (atom :large-db) db q {:limit 10 :enable-snippet? false})))))
+    (set (map :id (search/search-blocks (empty-search-conn) db q {:limit 10 :enable-snippet? false})))))
 
 (defn- index-rows
   [page id-titles]
@@ -1825,7 +1992,7 @@
                                 (assoc result
                                        :id (:id result)
                                        :block/uuid (uuid (:id result))))]
-                  (set (map :id (search/search-blocks (atom :large-db)
+                  (set (map :id (search/search-blocks (empty-search-conn)
                                                       db
                                                       "alpha/needle"
                                                       (merge {:limit 10
